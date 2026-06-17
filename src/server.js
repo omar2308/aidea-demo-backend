@@ -13,6 +13,15 @@ const allowedOrigins = [
   process.env.FRONTEND_URL
 ].filter(Boolean);
 
+app.use((req, res, next) => {
+  req.requestId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  console.log(`[${req.requestId}] ${req.method} ${req.path}`, {
+    origin: req.get("origin") || "no-origin",
+    contentType: req.get("content-type") || "no-content-type"
+  });
+  next();
+});
+
 app.use(cors({
   origin(origin, callback) {
     if (!origin || allowedOrigins.includes(origin)) {
@@ -20,11 +29,27 @@ app.use(cors({
       return;
     }
 
+    console.warn("CORS rejected origin", {
+      origin,
+      allowedOrigins
+    });
     callback(new Error(`Origin not allowed by CORS: ${origin}`));
   }
 }));
 
 app.use(express.json({ limit: "1mb" }));
+
+app.use((error, req, res, next) => {
+  if (error instanceof SyntaxError && "body" in error) {
+    console.warn(`[${req.requestId}] Invalid JSON body`, {
+      message: error.message
+    });
+    res.status(400).json({ error: "Invalid JSON body" });
+    return;
+  }
+
+  next(error);
+});
 
 const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY
@@ -65,12 +90,21 @@ app.post("/api/generate-pitch", async (req, res) => {
       .map(([key]) => key);
 
     if (missingFields.length > 0) {
+      console.warn(`[${req.requestId}] Missing required fields`, {
+        missingFields,
+        receivedFields: Object.keys(req.body || {})
+      });
       res.status(400).json({
         error: "Missing required fields",
         missingFields
       });
       return;
     }
+
+    console.log(`[${req.requestId}] Generating pitch`, {
+      projectName,
+      model: process.env.OPENAI_MODEL || "gpt-4.1-mini"
+    });
 
     const response = await openai.responses.create({
       model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
@@ -106,9 +140,16 @@ Devuelve exactamente este formato JSON:
     const text = response.output_text.trim();
     const pitchResult = JSON.parse(text);
 
+    console.log(`[${req.requestId}] Pitch generated successfully`, {
+      projectName
+    });
+
     res.json(pitchResult);
   } catch (error) {
-    console.error(error);
+    console.error(`[${req.requestId}] Could not generate pitch`, {
+      message: error.message,
+      stack: error.stack
+    });
     res.status(500).json({
       error: "Could not generate pitch",
       detail: process.env.NODE_ENV === "production" ? undefined : error.message
